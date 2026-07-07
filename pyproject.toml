@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rumik-voice-agent"
+version = "0.1.0"
+description = "Voice AI agent scaffold on LiveKit Agents, instrumented for the RumiK-track roadmap"
+requires-python = ">=3.10, <3.15"
+
+dependencies = [
+    "livekit-agents>=1.6.1",
+    "livekit-plugins-ai-coustics~=0.2",
+    "python-dotenv",
+    "opentelemetry-sdk",
+    "opentelemetry-exporter-otlp",
+]
+# Note: STT/LLM/TTS/turn-detection above go through LiveKit Inference
+# (the `inference.*` calls in agent.py), so you don't need separate
+# livekit-plugins-openai / livekit-plugins-deepgram / livekit-plugins-cartesia
+# packages or their API keys — just your LiveKit Cloud key. When you swap in
+# your own XTTS-based TTS plugin later, you'll add your own dependencies for
+# that (torch, the Coqui TTS package, etc.) at that point.
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-dir]
+"" = "src"
