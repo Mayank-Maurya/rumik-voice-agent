@@ -3,24 +3,36 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rumik-voice-agent"
+name = "voice-agent-scaffold"
 version = "0.1.0"
-description = "Voice AI agent scaffold on LiveKit Agents, instrumented for the RumiK-track roadmap"
+description = "An instrumented LiveKit Agents voice pipeline with OpenTelemetry tracing and tunable turn handling."
 requires-python = ">=3.10, <3.15"
 
 dependencies = [
-    "livekit-agents>=1.6.1",
+    "livekit-agents>=1.6.4",
     "livekit-plugins-ai-coustics~=0.2",
+    "livekit-plugins-rumik-ai",
     "python-dotenv",
     "opentelemetry-sdk",
     "opentelemetry-exporter-otlp",
+    "livekit-plugins-openai>=1.6.4",
+    "livekit-plugins-silero>=1.6.4",
+    "livekit-plugins-turn-detector>=1.6.4",
 ]
-# Note: STT/LLM/TTS/turn-detection above go through LiveKit Inference
-# (the `inference.*` calls in agent.py), so you don't need separate
-# livekit-plugins-openai / livekit-plugins-deepgram / livekit-plugins-cartesia
-# packages or their API keys — just your LiveKit Cloud key. When you swap in
-# your own XTTS-based TTS plugin later, you'll add your own dependencies for
-# that (torch, the Coqui TTS package, etc.) at that point.
+# STT/LLM/TTS/turn-detection above go through LiveKit Inference (the
+# `inference.*` calls in agent.py), so no separate provider plugin packages
+# or API keys are needed beyond your LiveKit Cloud key.
+
+# Both the framework core (livekit-agents) and the rumik-ai TTS plugin come
+# from the same ira-rumik fork branch. That branch is a uv workspace, so the
+# core and the plugin resolve out of one git tree — no fetching them
+# separately (core from PyPI + plugin from git). Neither the plugin nor the
+# fork's core patches are on PyPI; pinning both here means `uv sync` (and
+# therefore `uv run`) tracks them properly instead of a one-off pip install
+# that the next sync silently drops.
+[tool.uv.sources]
+livekit-agents = { git = "https://github.com/ira-rumik/livekit-agents.git", branch = "add-rumik-ai-tts-plugin", subdirectory = "livekit-agents" }
+livekit-plugins-rumik-ai = { git = "https://github.com/ira-rumik/livekit-agents.git", branch = "add-rumik-ai-tts-plugin", subdirectory = "livekit-plugins/livekit-plugins-rumik-ai" }
 
 [dependency-groups]
 dev = [

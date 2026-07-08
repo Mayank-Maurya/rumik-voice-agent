@@ -1,1 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment / secrets — .env.example is tracked, real values are not
+.env
+.env.local
+.env.*.local
+
+# uv: uv.lock is committed on purpose (it's the reproducibility lockfile)
+
+# macOS
+.DS_Store
+
+# Local planning notes, not part of the project
 *roadmap.md

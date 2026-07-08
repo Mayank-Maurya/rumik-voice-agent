@@ -1,13 +1,10 @@
 """
-Voice agent scaffold — LiveKit Agents, built on the official starter template.
+Voice agent designed to test out rumik capabilities with livekit.
 
-This is deliberately NOT built from raw sockets. Turn detection, interruption
-handling, and telemetry plumbing are solved problems in this framework — the
-value is in understanding and tuning them, not reimplementing them. The parts
-worth going deep on from scratch are marked with # >>> below.
 """
 
 import logging
+import os
 import textwrap
 
 from dotenv import load_dotenv
@@ -16,31 +13,33 @@ from livekit.agents import (
     AgentServer,
     AgentSession,
     JobContext,
+    JobProcess,
     TurnHandlingOptions,
     cli,
-    inference,
     metrics,
     room_io,
 )
 from livekit.agents.voice import MetricsCollectedEvent
 from livekit.agents.telemetry import set_tracer_provider
 from livekit.plugins import ai_coustics
+from livekit.plugins import openai
+from livekit.plugins import rumik_ai
+from livekit.plugins import silero
+
+from local_stt import ProcessingEngineSTT
 
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
+# The heavy services (vLLM + STT) run on your GPU box, reachable over the LAN.
+_HOST = os.getenv("PROCESSING_ENGINE_HOST", "192.168.1.4")
+LLM_BASE_URL = os.getenv("VLLM_BASE_URL", f"http://{_HOST}:8001/v1")
+LLM_MODEL = os.getenv("VLLM_MODEL", "Qwen/Qwen2.5-3B-Instruct")
+STT_WS_URL = os.getenv("STT_WS_URL", f"ws://{_HOST}:7003/ws/stt")
 
-# >>> INSTRUMENTATION — this is the "Week 1" work from the roadmap.
-# LiveKit Agents has OpenTelemetry support built in: every STT/LLM/TTS/VAD
-# call already emits spans and metrics (LLMMetrics: TTFT, tokens/sec;
-# STTMetrics: audio duration vs. request duration; TTSMetrics: TTFB,
-# character count; VADMetrics: idle vs. inference time; EOUMetrics:
-# end-of-turn delay). Your job isn't to build spans from scratch — it's to
-# point them somewhere and read them. Console exporter below requires zero
-# external services, so you can see real numbers on your first run. Swap in
-# the OTLP exporter (commented) once you want a real dashboard — Jaeger,
-# SigNoz, Honeycomb, Langfuse all speak OTLP.
+
+# Telemetry: LiveKit Agents emits OpenTelemetry spans and metrics
 def setup_telemetry():
     from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
@@ -65,11 +64,11 @@ def setup_telemetry():
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(
-            # >>> LLM — the reasoning stage. First-token latency matters more
-            # here than raw quality for voice; a model with sub-300ms TTFT
-            # beats a "smarter" one with a 1s first token, since that 1s eats
-            # most of your voice latency budget on its own.
-            llm=inference.LLM(model="google/gemma-4-31b-it"),
+            llm=openai.LLM(
+                model=LLM_MODEL,
+                base_url=LLM_BASE_URL,
+                api_key="not-needed",
+            ),
             instructions=textwrap.dedent(
                 """\
                 You are a voice assistant used for testing a voice AI pipeline.
@@ -85,53 +84,50 @@ class Assistant(Agent):
 server = AgentServer()
 
 
-@server.rtc_session(agent_name="rumik-track-agent")
+def prewarm(proc: JobProcess) -> None:
+    # Load silero VAD once per worker process, before the first turn
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+server.setup_fnc = prewarm
+
+
+@server.rtc_session(agent_name="voice-agent")
 async def entrypoint(ctx: JobContext):
     ctx.log_context_fields = {"room": ctx.room.name}
 
     setup_telemetry()
 
     session = AgentSession(
-        # >>> STT — your agent's ears. "multi" language here matches your
-        # Hinglish/code-switching interest later; worth testing explicitly
-        # once you're past the plumbing stage.
-        stt=inference.STT(model="deepgram/nova-3", language="multi"),
-        # >>> TTS — THIS IS THE SWAP POINT for your own work later. Right now
-        # it's a hosted Cartesia voice so the pipeline runs end to end on day
-        # one. When you're ready, replace this with a custom TTS plugin
-        # wrapping your XTTS setup — LiveKit Agents lets you implement the
-        # TTS interface directly (see docs.livekit.io/agents/models/tts and
-        # "custom plugins") rather than being locked to hosted providers.
-        tts=inference.TTS(
-            model="cartesia/sonic-3", voice="9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
-        ),
-        # >>> TURN DETECTION / BARGE-IN — this is your "Week 3-4" work,
-        # reframed. The transformer-based TurnDetector below already combines
-        # semantic understanding with acoustic cues (pitch, rhythm) to decide
-        # when someone's actually done talking — the same problem your
-        # roadmap had you hand-building an endpointing heuristic for. Read
-        # what it does, watch it get barge-in right and wrong in practice,
-        # THEN tune the parameters below deliberately instead of accepting
-        # the defaults blind. That's the "from scratch" understanding that
-        # actually matters here.
+
+        # Streaming STT over the processing-engine WebSocket; it runs its own
+        # silero VAD internally to drive the backend's speech/silence signals.
+        stt=ProcessingEngineSTT(ws_url=STT_WS_URL, vad=ctx.proc.userdata["vad"]),
+
+        # full_response_aggregation=False -> muga synthesizes sentence-by-sentence
+        # instead of waiting for the whole LLM reply (lower TTS time-to-first-byte).
+        tts=rumik_ai.TTS(model="muga", tone="neutral", full_response_aggregation=False),
+
+        vad=ctx.proc.userdata["vad"],
+        
         turn_handling=TurnHandlingOptions(
-            turn_detection=inference.TurnDetector(),
-            # allow_interruptions=True is the default. Real, verified knobs
-            # (checked against the actual TurnHandlingOptions source, not
-            # docs) — this is your barge-in sensitivity dial:
-            # min_interruption_duration=0.5,     # min seconds of speech to count as a real interrupt
-            # min_interruption_words=0,          # min words (once STT confirms them) to count as real
-            # false_interruption_timeout=1.0,    # how long to pause before deciding an interrupt was real
-            # resume_false_interruption=True,    # resume the paused response if it wasn't real
-            # min_endpointing_delay=0.5,         # min silence before considering the user's turn done
+            # STT-driven: the backend's smart-turn owns end-of-turn (our STT
+            # emits END_OF_SPEECH when it commits), so no separate EOU model.
+            turn_detection="stt",
+            # allow_interruptions=True is the default.
+            # min_interruption_duration=0.5,   # min seconds of speech to count as a real interrupt
+            # min_interruption_words=0,        # min words (once STT confirms them) to count as real
+            # false_interruption_timeout=1.0,  # how long to pause before deciding an interrupt was real
+            # resume_false_interruption=True,  # resume the paused response if it wasn't real
+            # min_endpointing_delay=0.5,       # min silence before considering the user's turn done
         ),
         preemptive_generation=True,
     )
 
-    # >>> METRICS — read what the framework already gives you before writing
-    # anything new. This prints per-stage latency for every turn to your
-    # console; the spans from setup_telemetry() above carry the same data
-    # to whatever backend you point them at.
+    # Read what the framework already gives you before writing anything new.
+    # This prints per-stage latency for every turn; the spans from
+    # setup_telemetry() above carry the same data to whatever backend you
+    # point them at.
     usage = metrics.UsageCollector()
 
     @session.on("metrics_collected")
