@@ -1,58 +1,69 @@
-# voice-agent-scaffold
+# rumik-voice-agent
 
-A LiveKit Agents voice pipeline, instrumented from the start. Turn
-detection, interruption handling, and telemetry are the framework's job —
-this scaffold is set up so you're reading and tuning that machinery, not
-rebuilding it, and can focus your own work on the parts that actually
-differentiate a pipeline: the TTS/voice layer, and how deliberately
-everything else is configured.
+Real-time voice agent on LiveKit. Local STT + LLM via vLLM, rumik cloud TTS,
+LiveKit-native VAD and turn-taking.
 
-## Setup
+Pipeline: mic → silero VAD → Qwen3-ASR (STT) → Qwen2.5-3B (LLM) → rumik muga (TTS)
 
-1. Create a free LiveKit Cloud project at https://cloud.livekit.io
-2. Copy `.env.example` to `.env.local` and fill in the three LiveKit values
-   from your project settings.
-3. Install dependencies with uv:
-   ```
-   uv sync
-   ```
-4. Run it in console mode — talks to you directly in the terminal, no
-   frontend needed:
-   ```
-   uv run src/agent.py console
-   ```
+## Requirements
 
-Use `uv` for both installing and running. Mixing in a plain `pip install`
-against a different environment is the most common way this breaks —
-`uv run` manages its own environment based on `pyproject.toml` and
-re-syncs against it before every run, so anything installed outside that
-loop won't reliably be there.
+- GPU box (12 GB+) on your LAN with Docker + NVIDIA Container Toolkit
+- `uv` on the machine running the agent
+- A LiveKit Cloud project and a rumik API key
 
-You should hear the agent greet you and see per-turn latency numbers
-printed to the console — that's the `metrics_collected` handler in
-`agent.py`, already wired up.
+## 1. Backend (GPU box)
 
-## What to actually do with this, in order
+Build a vLLM image with audio support:
 
-1. **Talk to it. Read the console metrics.** Before changing anything, get
-   a feel for what LLM TTFT, TTS TTFB, and end-of-turn delay look like with
-   zero customization. This is your baseline.
-2. **Interrupt it on purpose.** Mid-word, during a pause, back to back.
-   Watch how the built-in turn detector and interruption handling behave
-   before you touch the `TurnHandlingOptions` knobs in `agent.py`.
-3. **Point telemetry at a real backend.** Console output is fine for day
-   one; swap the exporter in `setup_telemetry()` for an OTLP endpoint
-   (Jaeger, SigNoz, and Langfuse all work) once you want a dashboard
-   instead of scrollback.
-4. **Add a custom or third-party TTS plugin.** This is the piece worth
-   building or integrating deliberately, since it's where your own work
-   actually lives. `pyproject.toml` has a commented example showing how to
-   pull in a plugin that isn't published on PyPI via a git dependency.
+```dockerfile
+# Dockerfile
+FROM vllm/vllm-openai:latest
+RUN pip install --no-cache-dir av soundfile librosa
+```
+```bash
+docker build -t voiceai-vllm:audio .
+```
 
-## A latency reality check
+Start the LLM (:8001):
+```bash
+docker run -d --name voiceai-llm --runtime nvidia --gpus all \
+  -v ~/.cache/huggingface:/root/.cache/huggingface -p 8001:8001 --ipc=host \
+  voiceai-vllm:audio Qwen/Qwen2.5-3B-Instruct \
+  --host 0.0.0.0 --port 8001 --gpu-memory-utilization 0.55 --max-model-len 4096 --max-num-seqs 8
+```
 
-Published production medians across real voice-agent traffic sit around
-1.4-1.7s end to end, p99 in the 3-5s range. Sub-500ms is real but only
-shows up with streaming at every stage, warmed-up model contexts, and the
-kind of instrumentation this project already has wired in — not by
-default. Calibrate expectations accordingly.
+Then the STT (:8002):
+```bash
+docker run -d --name voiceai-stt --runtime nvidia --gpus all \
+  -v ~/.cache/huggingface:/root/.cache/huggingface -p 8002:8002 --ipc=host \
+  voiceai-vllm:audio Qwen/Qwen3-ASR-0.6B \
+  --host 0.0.0.0 --port 8002 --gpu-memory-utilization 0.3 --max-model-len 2048 --max-num-seqs 4 --enforce-eager
+```
+
+Verify: `curl http://<gpu-ip>:8001/v1/models` and `http://<gpu-ip>:8002/v1/models`.
+
+## 2. Agent (your machine)
+
+Create `.env.local`:
+```
+LIVEKIT_URL=wss://<your>.livekit.cloud
+LIVEKIT_API_KEY=...
+LIVEKIT_API_SECRET=...
+RUMIK_API_KEY=...
+PROCESSING_ENGINE_HOST=<gpu-box-lan-ip>
+```
+
+Install and run:
+```bash
+uv sync
+uv run src/agent.py console
+```
+
+Talk to it in the terminal. Per-turn latency prints after each reply.
+
+## Notes
+
+- Start the LLM before the STT — VRAM is tight on 12 GB.
+- If the STT container OOMs, run the LLM as `Qwen/Qwen2.5-3B-Instruct-AWQ` (~2 GB instead of ~6).
+- Everything is local except rumik TTS (cloud). Console mode keeps audio local.
+```
