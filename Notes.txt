@@ -1,5 +1,1 @@
-2. curate a list of ASR's(vLLM supports) with memory usage and latency and streaming capability from vLLM. - done
-3. use the best model.(use faster-whisper with whisper-turbo-v3 or use Qwen3-ASR-0.6B(streaming with vLLM))
-4. understand the input type and then implement the plugin for livekit(maybe create a PR).
-5. test the plugin and make sure it is working as expected.
-6. deploy it.
+1. update the livekit to latest framework.
