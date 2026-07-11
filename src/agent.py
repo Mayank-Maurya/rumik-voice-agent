@@ -3,8 +3,8 @@ Voice agent designed to test out rumik capabilities with livekit.
 
 """
 
+from livekit.agents import inference
 from livekit.agents import InterruptionOptions
-from livekit.agents import UserTurnLimitOptions
 from livekit.agents import PreemptiveGenerationOptions
 from livekit.agents import EndpointingOptions
 import logging
@@ -28,8 +28,6 @@ from livekit.agents.telemetry import set_tracer_provider
 from livekit.plugins import ai_coustics
 from livekit.plugins import openai
 from livekit.plugins import rumik_ai
-from livekit.plugins import silero
-from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 logger = logging.getLogger("agent")
 
@@ -91,15 +89,6 @@ class Assistant(Agent):
 
 server = AgentServer()
 
-
-def prewarm(proc: JobProcess) -> None:
-    # Load silero VAD once per worker process, before the first turn
-    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.2)
-
-
-server.setup_fnc = prewarm
-
-
 @server.rtc_session(agent_name="voice-agent")
 async def entrypoint(ctx: JobContext):
     ctx.log_context_fields = {"room": ctx.room.name}
@@ -108,16 +97,15 @@ async def entrypoint(ctx: JobContext):
 
     session = AgentSession(
         stt=openai.STT(model=STT_MODEL, base_url=STT_BASE_URL, api_key="local"),
-        tts=rumik_ai.TTS(model="muga", tone="happy", full_response_aggregation=False),
-        vad=ctx.proc.userdata["vad"],
+        tts=rumik_ai.TTS(model="mulberry", full_response_aggregation=False, speaker='speaker_1'),
         turn_handling=TurnHandlingOptions(
-            turn_detection=MultilingualModel(
-                unlikely_threshold=0.2,
+            turn_detection=inference.TurnDetector(
+                version='v1-mini'
             ),
             endpointing=EndpointingOptions(
                 mode='fixed',
-                min_delay=0.3,
-                max_delay=0.4,
+                min_delay=0.1,
+                max_delay=0.2,
             ),
             preemptive_generation=PreemptiveGenerationOptions(
                 enabled=True,
@@ -128,7 +116,7 @@ async def entrypoint(ctx: JobContext):
                 mode='adaptive',
                 enabled=True,
                 min_words=1,
-                min_duration=0.2
+                min_duration=0.1
             ),
         ),
         preemptive_generation=True,
