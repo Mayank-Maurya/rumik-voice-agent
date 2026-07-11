@@ -134,7 +134,7 @@ async def entrypoint(ctx: JobContext):
 
     session = AgentSession(
         stt=make_stt(),
-        tts=rumik_ai.TTS(model="mulberry", full_response_aggregation=False, speaker='speaker_4', description='a deep male voice, confident yet calm, makes pauses for dramatic effect'),
+        tts=rumik_ai.TTS(model="mulberry", full_response_aggregation=False, description='a deep male voice, confident yet calm, makes pauses for dramatic effect'),
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(),
             # endpointing=EndpointingOptions(
